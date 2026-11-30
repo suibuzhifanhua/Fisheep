@@ -1,0 +1,149 @@
+# CI — 把本地门禁搬到云端（v1.0.789）
+#
+# 背景：项目的门禁体系（11 道，见 buildlib/gates.py）本身很强，但**没有任何自动化触发**。
+# AGENTS.md 第三节写得很直白：「少一步都不算改完——本项目历史上多次出现只跑了单元测试
+# 就发包导致的白屏/静默失效」。9 天 68 个版本的节奏下，靠人每次记得跑 build.py 不现实。
+#
+# 本工作流只做**能拦截坏改动**的部分，**不打包**：
+#   · PyInstaller onefile 在 CI 上要 10+ 分钟，还要 226MB OCR 旁挂（exe 包体 66%），
+#     且打包产物无法在 CI 里实跑验证（需要 WinForms + CDP 目标客户端）。
+#   · 打包留给本地 build.py --yes（它自带全部 11 道门禁 + 冻结包冒烟 + 实跑 curl）。
+#
+# 三道 job：
+#   lint    —— pyflakes F821（历史 7 处 NameError 被 except 吞成静默失效）+ node --check
+#   gates   —— 静态门禁全跑（棘轮 / 裸 except / 依赖一致 / shell 策略 / 前端结构）
+#   test    —— 全量 pytest（实测 55s @ -n 8）
+#
+# 平台选择：**windows-latest**。14 个测试文件直接依赖 win32/windll/winreg/msvcrt，
+# conftest 没有平台 skip 机制——放 ubuntu 上会大面积红。用 Windows runner 与本地一致，
+# 不引入「CI 绿但本地红」的第二套事实。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:      # 允许手动触发（排查环境问题用）
+
+concurrency:
+  # 同一分支连推多次时取消旧跑批——版本节奏快，避免排队堵死
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Windows 默认 cp936，中文断言/输出会假红（AGENTS.md 第九节硬约定）
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+  # 构建/测试一律用 requirements-dev.txt 装出的环境，与本地 venv 口径一致
+
+jobs:
+  lint:
+    name: 静态检查（pyflakes F821 + JS 语法）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: 安装开发依赖
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: 安装 Node（前端 JS 语法校验用 node --check）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: pyflakes F821 未定义名（打包门禁同款判据）
+        run: python -c "from buildlib import gates; raise SystemExit(gates.check_undefined_names())"
+
+      - name: 前端结构校验（index.html div 配对 / 重复 id / CSS 花括号 / JS 语法）
+        run: python tools/check_frontend.py .
+
+  gates:
+    name: 静态门禁（棘轮 / 依赖 / shell 策略）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: 安装开发依赖
+        run: python -m pip install -r requirements-dev.txt
+
+      # 逐个跑并汇总：任何一道非 0 就让 job 红。不用 shell 的 && 串，
+      # 是为了让失败的那一道在日志里单独可见（Windows shell 的 && 会吞掉中间输出）。
+      - name: 跑全部静态门禁
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $failed = @()
+
+          $checks = @(
+            @{ Name = "未定义名 F821";        Fn = "check_undefined_names" },
+            @{ Name = "开发期目录引用";        Fn = "check_dev_only_imports" },
+            @{ Name = "巨型函数棘轮";          Fn = "check_giant_functions" },
+            @{ Name = "裸 except-pass 棘轮";   Fn = "check_silent_pass" },
+            @{ Name = "数据安全静默声明";      Fn = "check_silent_except" },
+            @{ Name = "依赖一致性 pip check";  Fn = "check_dependency_consistency" },
+            @{ Name = "dev 依赖体检";          Fn = "check_dev_deps" },
+            @{ Name = "shell 通道策略";        Fn = "check_shell_channel_policy" }
+          )
+
+          foreach ($c in $checks) {
+            Write-Host ""
+            Write-Host "===== $($c.Name) ($($c.Fn)) ====="
+            python -c "from buildlib import gates; raise SystemExit(gates.$($c.Fn)())"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::$($c.Name) 未通过"
+              $failed += $c.Name
+            }
+          }
+
+          Write-Host ""
+          if ($failed.Count -gt 0) {
+            Write-Host "❌ 未通过：$($failed -join ', ')"
+            exit 1
+          }
+          Write-Host "✅ 全部门禁通过"
+
+  test:
+    name: 全量 pytest
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: 安装开发依赖
+        run: python -m pip install -r requirements-dev.txt
+
+      # 与 AGENTS.md 第九节完全一致的命令（-n 8 --dist loadfile，实测 ~55s）
+      # 并行失败时 build.py 会串行复跑以区分「测试隔离缺陷」与「真缺陷」；
+      # CI 这里不复制那套逻辑——CI 红了先看是否 flaky，本地 build.py 会给出结论。
+      - name: 全量回归
+        run: python -m pytest tests -n 8 --dist loadfile -q -p no:cacheprovider
+
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-failure-log
+          path: |
+            *.log
+            产物库/日志/*.log
+          if-no-files-found: ignore
+          retention-days: 7
