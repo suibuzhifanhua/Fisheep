@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "build_version": "1.0.801",
+  "release_tag": null,
+  "released_at": null,
+  "summary": "",
+  "generated_at": "2026-12-04 18:52:45",
+  "source": "version.py::__version__",
+  "mirror_files": 469,
+  "mirror_tree_sha256": "a2a1e3cf1d621f3a141497132aec3f8ba7e61acfa07564e81b9b7f750dd057dd",
+  "note": "构建号每次打包自动同步；release_tag 仅由人工发版填写，本脚本不产生发布号、不推送"
+}
