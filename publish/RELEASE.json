@@ -1,0 +1,6 @@
+{
+  "release_tag": "v1.0.830",
+  "released_at": "2026-12-09",
+  "summary": "迷你输入条（默认关闭、热键唤起）/ 回复浮窗 / 角落提示条 / 注意力提醒 / 首次使用教程 / 办公套件补齐 / 长任务自动续跑 / 生成中排队与插队；修复主窗白屏、回复浮窗显示与崩溃系列、迷你输入条崩溃与资源泄漏。合并 v1.0.804–v1.0.830 全部变更。",
+  "_note": "对外发版时由人填写 release_tag / released_at / summary；构建收尾由 buildlib.release.write_release_metadata 同步到镜像根 RELEASE.json，并自动覆盖 build_version / generated_at / mirror_files / mirror_tree_sha256。本地日常打包请保持 null，脚本不产生发布号、不推送。"
+}
