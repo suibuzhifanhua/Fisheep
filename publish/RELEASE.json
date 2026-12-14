@@ -1,0 +1,6 @@
+{
+  "release_tag": "v1.0.832",
+  "released_at": "2026-12-14 14:25:00",
+  "summary": "安全审查收口（v1.0.831）+ 重复/可合并专项收口（v1.0.832）：kill 保护绕过链三连修、secrets 三项（DPAPI 降级状态/敏感键名单/ctypes 签名）、配置写入重试、迁移导入路径白名单、args_hash 升 SHA256、读侧凭据目录黑名单；composer 转义单源、原子写单源、30 处裸 fetch 收敛 api()、b_admin 按域拆分（44 路由 URL 不变）、auto_loop prompt 参数化；两处并行测试抖动根治 + D1/D2/D3 第四轮真实复核。",
+  "_note": "对外发版时由人填写 release_tag / released_at / summary；构建收尾由 buildlib.release.write_release_metadata 同步到镜像根 RELEASE.json，并自动覆盖 build_version / generated_at / mirror_files / mirror_tree_sha256。本地日常打包请保持 null，脚本不产生发布号、不推送。发版推送完成后必须把三项复位为 null（release-policy.md 第 3 节第 12 步），否则 test_publish_release_template_exists 常红、build.py 的 pytest 硬门禁会阻塞下一次打包。"
+}

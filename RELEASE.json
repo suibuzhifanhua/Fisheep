@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "build_version": "1.0.832",
+  "release_tag": "v1.0.832",
+  "released_at": "2026-12-14 14:25:00",
+  "summary": "安全审查收口（v1.0.831）+ 重复/可合并专项收口（v1.0.832）：kill 保护绕过链三连修、secrets 三项（DPAPI 降级状态/敏感键名单/ctypes 签名）、配置写入重试、迁移导入路径白名单、args_hash 升 SHA256、读侧凭据目录黑名单；composer 转义单源、原子写单源、30 处裸 fetch 收敛 api()、b_admin 按域拆分（44 路由 URL 不变）、auto_loop prompt 参数化；两处并行测试抖动根治 + D1/D2/D3 第四轮真实复核。",
+  "generated_at": "2026-12-14 14:24:21",
+  "source": "version.py::__version__",
+  "mirror_files": 498,
+  "mirror_tree_sha256": "fad3ffb22cd6e70b53edf96e637869cd1b6cb107b6ed076df651449a3ac4561f",
+  "note": "构建号每次打包自动同步；release_tag 仅由人工发版填写，本脚本不产生发布号、不推送"
+}
