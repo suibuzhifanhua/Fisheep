@@ -1,0 +1,212 @@
+# CI — 把本地门禁搬到云端（v1.0.789；v1.0.799 补全覆盖）
+#
+# 背景：项目的门禁体系（13 道，见 buildlib/gates.py）本身很强，但**没有任何自动化触发**。
+# AGENTS.md 第三节写得很直白：「少一步都不算改完——本项目历史上多次出现只跑了单元测试
+# 就发包导致的白屏/静默失效」。9 天 68 个版本的节奏下，靠人每次记得跑 build.py 不现实。
+#
+# 本工作流只做**能拦截坏改动**的部分，**不打包**：
+#   · PyInstaller onefile 在 CI 上要 10+ 分钟，还要 226MB OCR 旁挂（exe 包体 66%），
+#     且打包产物无法在 CI 里实跑验证（需要 WinForms + CDP 目标客户端）。
+#   · 打包留给本地 build.py --yes（它自带全部 13 道门禁 + 冻结包冒烟 + 实跑 curl）。
+#
+# 五道 job（v1.0.799：三道 → 五道；全部带 timeout-minutes: 20 护栏，P1-11）：
+#   lint          —— pyflakes F821（历史 7 处 NameError 被 except 吞成静默失效）+ node --check
+#   gates         —— 静态门禁全跑（棘轮 / 裸 except / 依赖一致 / shell 策略 / 前端结构）
+#   test          —— 全量 pytest（实测 55s @ -n 8）+ 行覆盖率采集 + 增量覆盖率门槛
+#                    （基线 = 上一个 release tag，与 build.py 同一份 check_incremental_coverage）
+#   deps-audit    —— pip-audit -r requirements.txt（运行时依赖已知漏洞扫描，P1-13）
+#   publish-gate  —— tools/publish_github.py --scan-only（脱敏门禁只扫不建，P1-11 补 CI 覆盖）
+#
+# 平台选择：**windows-latest**。14 个测试文件直接依赖 win32/windll/winreg/msvcrt，
+# conftest 没有平台 skip 机制——放 ubuntu 上会大面积红。用 Windows runner 与本地一致，
+# 不引入「CI 绿但本地红」的第二套事实。
+#
+# 注意：test job 的 checkout 必须 fetch-depth: 0——增量覆盖率基线读 release tag
+# （v1.0.7xx），默认浅克隆（fetch-depth=1）拿不到 tag，门槛会退回 HEAD 口径，
+# P0-4b 修掉的「先 commit 恒 100%」空转会原样复发。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:      # 允许手动触发（排查环境问题用）
+
+concurrency:
+  # 同一分支连推多次时取消旧跑批——版本节奏快，避免排队堵死
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Windows 默认 cp936，中文断言/输出会假红（AGENTS.md 第九节硬约定）
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+  # 构建/测试一律用 requirements-dev.txt 装出的环境，与本地 venv 口径一致
+
+jobs:
+  lint:
+    name: 静态检查（pyflakes F821 + JS 语法）
+    runs-on: windows-latest
+    timeout-minutes: 20   # v1.0.799（P1-11）：job 级超时护栏，防挂死占 runner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: 安装开发依赖
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: 安装 Node（前端 JS 语法校验用 node --check）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: pyflakes F821 未定义名（打包门禁同款判据）
+        run: python -c "from buildlib import gates; raise SystemExit(gates.check_undefined_names())"
+
+      - name: 前端结构校验（index.html div 配对 / 重复 id / CSS 花括号 / JS 语法）
+        run: python tools/check_frontend.py .
+
+  gates:
+    name: 静态门禁（棘轮 / 依赖 / shell 策略）
+    runs-on: windows-latest
+    timeout-minutes: 20   # v1.0.799（P1-11）
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: 安装开发依赖
+        run: python -m pip install -r requirements-dev.txt
+
+      # 逐个跑并汇总：任何一道非 0 就让 job 红。不用 shell 的 && 串，
+      # 是为了让失败的那一道在日志里单独可见（Windows shell 的 && 会吞掉中间输出）。
+      - name: 跑全部静态门禁
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $failed = @()
+
+          $checks = @(
+            @{ Name = "未定义名 F821";        Fn = "check_undefined_names" },
+            @{ Name = "开发期目录引用";        Fn = "check_dev_only_imports" },
+            @{ Name = "巨型函数棘轮";          Fn = "check_giant_functions" },
+            @{ Name = "裸 except-pass 棘轮";   Fn = "check_silent_pass" },
+            @{ Name = "数据安全静默声明";      Fn = "check_silent_except" },
+            @{ Name = "依赖一致性 pip check";  Fn = "check_dependency_consistency" },
+            @{ Name = "dev 依赖体检";          Fn = "check_dev_deps" },
+            @{ Name = "shell 通道策略";        Fn = "check_shell_channel_policy" },
+            @{ Name = "js 桥接行棘轮";         Fn = "check_js_bridge_ratchet" },
+            @{ Name = "README 版本条目";       Fn = "check_readme_version_entry" }
+          )
+
+          foreach ($c in $checks) {
+            Write-Host ""
+            Write-Host "===== $($c.Name) ($($c.Fn)) ====="
+            python -c "from buildlib import gates; raise SystemExit(gates.$($c.Fn)())"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::$($c.Name) 未通过"
+              $failed += $c.Name
+            }
+          }
+
+          Write-Host ""
+          if ($failed.Count -gt 0) {
+            Write-Host "❌ 未通过：$($failed -join ', ')"
+            exit 1
+          }
+          Write-Host "✅ 全部门禁通过"
+
+  test:
+    name: 全量 pytest + 增量覆盖率
+    runs-on: windows-latest
+    timeout-minutes: 20   # v1.0.799（P1-11）
+    steps:
+      # fetch-depth: 0 —— 增量覆盖率基线是「上一个 release tag」（v1.0.7xx）。
+      # 默认浅克隆拿不到 tag → _latest_release_tag 空 → 退回 HEAD 口径（空转复发）。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: 安装开发依赖
+        run: python -m pip install -r requirements-dev.txt
+
+      # 与 AGENTS.md 第九节完全一致的命令（-n 8 --dist loadfile，实测 ~55s）
+      # 并行失败时 build.py 会串行复跑以区分「测试隔离缺陷」与「真缺陷」；
+      # CI 这里不复制那套逻辑——CI 红了先看是否 flaky，本地 build.py 会给出结论。
+      # v1.0.799（P0-4b）：加行覆盖率采集 → .coverage.xml，紧随其后的增量门槛消费它。
+      # 文件名必须落 .coverage.xml（coverage_gap.COVERAGE_XML 固定名），与 build.py 的
+      # pytest_cov_args() 产物同名同径——--cov-report=xml（无路径）会写 coverage.xml 对不上。
+      - name: 全量回归（含覆盖率采集）
+        run: python -m pytest tests -n 8 --dist loadfile -q -p no:cacheprovider --cov --cov-report=xml:.coverage.xml
+
+      # v1.0.799（P0-4b）：真实「新增代码行 ≥70%」增量门槛——基线 = 上一个 release
+      # tag（_latest_release_tag），与 build.py::_run_pytest_gate 同一函数；返回码
+      # 直接决定 job 生死（fail-closed：XML 缺失 / git 失败 / <70% 一律红）。
+      - name: 增量覆盖率门槛（基线 = 上一个 release tag）
+        run: python -m buildlib.coverage_gap --incremental
+
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-failure-log
+          path: |
+            *.log
+            产物库/日志/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  deps-audit:
+    name: 依赖漏洞扫描（pip-audit -r requirements.txt）
+    runs-on: windows-latest
+    timeout-minutes: 20   # v1.0.799（P1-11）
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # v1.0.799（P1-13）：运行时依赖已知漏洞扫描。pip-audit 只读 requirements 文件
+      # + 查 PyPI 漏洞库（PYSEC/CVE），不安装被测依赖；钉扫描器版本防其自身漂移。
+      # requirements.txt 任一直接依赖带已知漏洞 → job 红（拦截进主干）。
+      - name: 安装 pip-audit（钉版）
+        run: python -m pip install pip-audit==2.10.1
+
+      - name: pip-audit 扫描 requirements.txt
+        run: pip-audit -r requirements.txt
+
+  publish-gate:
+    name: 脱敏门禁扫描（publish --scan-only，只扫不建）
+    runs-on: windows-latest
+    timeout-minutes: 20   # v1.0.799（P1-11）
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # v1.0.799（P1-11）：把「发布前脱敏门禁」搬进 CI。--scan-only 走
+      # 导出→脱敏→公共资产→门禁扫描全流程，但 staging 落临时目录：不 init 仓库、
+      # 不碰现有镜像、不推送（公开发布永远是人工动作）。门禁红 = 当前树若发布会
+      # 泄密（MASK_RULES 替换后仍有 GATE_PATTERNS 命中 / 敏感文件类型混入）→ 拦截。
+      - name: 脱敏门禁扫描（不实际发布）
+        run: python tools/publish_github.py --scan-only

@@ -1,0 +1,6 @@
+{
+  "release_tag": "v1.0.833",
+  "released_at": "2026-12-16 15:30:00",
+  "summary": "议事大厅改为默认关闭，需在设置中主动开启才会参与任务；单模型下不再反复弹出议事提醒；首次使用教程同时展示快捷键与组件安装状态。",
+  "_note": "对外发版时由人填写 release_tag / released_at / summary；构建收尾由 buildlib.release.write_release_metadata 同步到镜像根 RELEASE.json，并自动覆盖 build_version / generated_at / mirror_files / mirror_tree_sha256。本地日常打包请保持 null，脚本不产生发布号、不推送。发版推送完成后必须把三项复位为 null（release-policy.md 第 3 节第 12 步），否则 test_publish_release_template_exists 常红、build.py 的 pytest 硬门禁会阻塞下一次打包。"
+}

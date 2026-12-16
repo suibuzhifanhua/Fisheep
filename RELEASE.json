@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "build_version": "1.0.833",
+  "release_tag": "v1.0.833",
+  "released_at": "2026-12-16 15:30:00",
+  "summary": "议事大厅改为默认关闭，需在设置中主动开启才会参与任务；单模型下不再反复弹出议事提醒；首次使用教程同时展示快捷键与组件安装状态。",
+  "generated_at": "2026-12-16 15:29:42",
+  "source": "version.py::__version__",
+  "mirror_files": 499,
+  "mirror_tree_sha256": "b9ed3e644563d28730c2d3758e978b9cf5371fd5aa53a2cbf979b8b5d0833f5c",
+  "note": "构建号每次打包自动同步；release_tag 仅由人工发版填写，本脚本不产生发布号、不推送"
+}
